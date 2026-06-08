@@ -32,7 +32,8 @@ DEFAULT_USERS = [
         'name': 'Amadou Diallo',
         'status': 'Étudiant',
         'faculty': 'Centre Informatique',
-        'level': 'Licence 3'
+        'level': 'Licence 3',
+        'university_id': 'UGANC-STUD-001'
     },
     {
         'email': 'professeur@uganc.edu.gn',
@@ -40,7 +41,35 @@ DEFAULT_USERS = [
         'name': 'Dr. Mory Camara',
         'status': 'Professeur',
         'faculty': 'Faculté des Sciences',
-        'level': ''
+        'level': '',
+        'university_id': 'UGANC-PROF-001'
+    },
+    {
+        'email': 'chef@uganc.edu.gn',
+        'password': 'password123',
+        'name': 'Chef Informatique',
+        'status': 'Chef de Département',
+        'faculty': 'Centre Informatique',
+        'level': '',
+        'university_id': 'UGANC-CHEF-001'
+    },
+    {
+        'email': 'biblio@uganc.edu.gn',
+        'password': 'password123',
+        'name': 'Responsable Biblio',
+        'status': 'Bibliothèque',
+        'faculty': 'Administration',
+        'level': '',
+        'university_id': 'UGANC-SERV-001'
+    },
+    {
+        'email': 'admin@uganc.edu.gn',
+        'password': 'password123',
+        'name': 'Admin Global',
+        'status': 'Autre Personnel / Administration',
+        'faculty': 'Rectorat',
+        'level': '',
+        'university_id': 'UGANC-ADM-001'
     }
 ]
 
@@ -169,9 +198,17 @@ def init_db():
             status TEXT NOT NULL,
             faculty TEXT,
             level TEXT,
+            university_id TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    
+    # Migration : ajouter university_id si elle n'existe pas (pour les bases existantes)
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN university_id TEXT")
+    except sqlite3.OperationalError:
+        # La colonne existe déjà
+        pass
 
     # Table évaluations (les données JSON sont stockées en texte car la structure est flexible)
     cursor.execute('''
@@ -193,8 +230,8 @@ def init_db():
     if count == 0:
         for user in DEFAULT_USERS:
             cursor.execute(
-                'INSERT INTO users (email, password, name, status, faculty, level) VALUES (?, ?, ?, ?, ?, ?)',
-                (user['email'], user['password'], user['name'], user['status'], user['faculty'], user['level'])
+                'INSERT INTO users (email, password, name, status, faculty, level, university_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (user['email'], user['password'], user['name'], user['status'], user['faculty'], user['level'], user['university_id'])
             )
         conn.commit()
         print(f"[OK] {len(DEFAULT_USERS)} utilisateurs par defaut inseres dans la base de donnees.")
@@ -247,15 +284,16 @@ def register():
     status = data.get('status', '')
     faculty = data.get('faculty', '')
     level = data.get('level', '')
+    university_id = data.get('university_id', '').strip()
 
-    if not email or not password or not name or not status:
-        return jsonify({'success': False, 'message': 'Tous les champs obligatoires doivent être remplis.'}), 400
+    if not email or not password or not name or not status or not university_id:
+        return jsonify({'success': False, 'message': 'Tous les champs obligatoires doivent être remplis (dont le Matricule).'}), 400
 
     conn = get_db()
     try:
         conn.execute(
-            'INSERT INTO users (email, password, name, status, faculty, level) VALUES (?, ?, ?, ?, ?, ?)',
-            (email, password, name, status, faculty, level)
+            'INSERT INTO users (email, password, name, status, faculty, level, university_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (email, password, name, status, faculty, level, university_id)
         )
         conn.commit()
         user = conn.execute('SELECT * FROM users WHERE email = ?', (email,)).fetchone()
@@ -275,14 +313,15 @@ def update_user(email):
     status = data.get('status', '')
     faculty = data.get('faculty', '')
     level = data.get('level', '')
+    university_id = data.get('university_id', '').strip()
 
     if not name or not password:
         return jsonify({'success': False, 'message': 'Nom et mot de passe requis.'}), 400
 
     conn = get_db()
     result = conn.execute(
-        'UPDATE users SET name=?, password=?, status=?, faculty=?, level=? WHERE email=?',
-        (name, password, status, faculty, level, email.lower())
+        'UPDATE users SET name=?, password=?, status=?, faculty=?, level=?, university_id=? WHERE email=?',
+        (name, password, status, faculty, level, university_id, email.lower())
     )
     conn.commit()
 
@@ -293,6 +332,36 @@ def update_user(email):
     user = conn.execute('SELECT * FROM users WHERE email = ?', (email.lower(),)).fetchone()
     conn.close()
     return jsonify({'success': True, 'user': dict(user)})
+
+
+@app.route('/api/users/<email>', methods=['DELETE'])
+def delete_user(email):
+    """Supprimer un utilisateur (réservé aux admins)."""
+    admin_email = request.args.get('admin_email', '').strip().lower()
+    
+    if not admin_email:
+        return jsonify({'success': False, 'message': 'Authentification admin requise.'}), 401
+
+    conn = get_db()
+    # Vérifier si celui qui demande est bien admin
+    admin = conn.execute('SELECT status FROM users WHERE email = ?', (admin_email,)).fetchone()
+    if not admin or ('Administration' not in admin['status'] and 'Autre' not in admin['status'] and 'Admin' not in admin['status']):
+        conn.close()
+        return jsonify({'success': False, 'message': 'Droits insuffisants.'}), 403
+
+    # Empêcher de se supprimer soi-même via cette interface (sécurité basique)
+    if admin_email == email.lower():
+        conn.close()
+        return jsonify({'success': False, 'message': 'Vous ne pouvez pas supprimer votre propre compte.'}), 400
+
+    result = conn.execute('DELETE FROM users WHERE email = ?', (email.lower(),))
+    conn.commit()
+    conn.close()
+
+    if result.rowcount == 0:
+        return jsonify({'success': False, 'message': 'Utilisateur introuvable.'}), 404
+
+    return jsonify({'success': True, 'message': f'Utilisateur {email} supprimé.'})
 
 
 @app.route('/api/users', methods=['GET'])
@@ -309,22 +378,75 @@ def get_users():
 # ---------------------------------------------------------------------------
 @app.route('/api/feedbacks', methods=['GET'])
 def get_feedbacks():
-    """Récupérer toutes les évaluations enregistrées."""
+    """Récupérer les évaluations filtrées selon le rôle de l'utilisateur."""
+    user_email = request.args.get('user_email', '').strip().lower()
+    
+    if not user_email:
+        return jsonify({'success': False, 'message': 'Authentification requise.'}), 401
+
     conn = get_db()
-    rows = conn.execute('SELECT * FROM feedbacks ORDER BY submitted_at DESC').fetchall()
+    user = conn.execute('SELECT * FROM users WHERE email = ?', (user_email,)).fetchone()
+    
+    if not user:
+        conn.close()
+        return jsonify({'success': False, 'message': 'Utilisateur introuvable.'}), 404
+
+    status = user['status']
+    faculty = user['faculty']
+    print(f"DEBUG: User={user_email}, Status={status}, Faculty={faculty}")
+    
+    query = 'SELECT * FROM feedbacks'
+    params = []
+
+    # Filtrage par Faculté pour les profs et chefs de département
+    if status in ['Professeur', 'Chef de Département', 'Directeur du Programme']:
+        query += ' WHERE faculty = ?'
+        params.append(faculty)
+        print(f"DEBUG: Filtering by faculty: {faculty}")
+    
+    query += ' ORDER BY submitted_at DESC'
+    
+    rows = conn.execute(query, params).fetchall()
     conn.close()
 
+    # Mapping des services pour le personnel spécifique
+    SERVICE_ROLES = {
+        'Scolarité': 'Le Service de la Scolarité',
+        'Bibliothèque': 'La Bibliothèque Universitaire',
+        'Service Médical': 'Centre Médical Universitaire'
+    }
+
     feedbacks = []
+    target_service = SERVICE_ROLES.get(status)
+
     for row in rows:
-        fb = {
-            'id': row['id'],
-            'date': row['date'],
-            'faculty': row['faculty'],
-            'level': row['level'],
-            'evaluations': json.loads(row['evaluations']),
-            'generalComment': row['general_comment'],
-        }
-        feedbacks.append(fb)
+        all_evals = json.loads(row['evaluations'])
+        
+        # Si c'est un personnel spécifique, on ne garde que son service
+        if target_service:
+            if target_service in all_evals:
+                # On ne garde que l'entrée de son service
+                filtered_evals = {target_service: all_evals[target_service]}
+                fb = {
+                    'id': row['id'],
+                    'date': row['date'],
+                    'faculty': row['faculty'],
+                    'level': row['level'],
+                    'evaluations': filtered_evals,
+                    'generalComment': None # On cache le commentaire général pour respecter l'anonymat/contexte
+                }
+                feedbacks.append(fb)
+        else:
+            # Pour les autres (Admin, Profs, Chefs), on renvoie tout
+            fb = {
+                'id': row['id'],
+                'date': row['date'],
+                'faculty': row['faculty'],
+                'level': row['level'],
+                'evaluations': all_evals,
+                'generalComment': row['general_comment'],
+            }
+            feedbacks.append(fb)
 
     return jsonify(feedbacks)
 

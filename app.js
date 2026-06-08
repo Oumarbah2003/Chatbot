@@ -22,8 +22,15 @@ let currentUser = null;
 
 // --- API Helpers (Backend Python/SQLite) ---
 async function fetchFeedbacks() {
-    const response = await fetch('/api/feedbacks');
+    if (!currentUser || !currentUser.email) return [];
+    const response = await fetch(`/api/feedbacks?user_email=${encodeURIComponent(currentUser.email)}`);
     if (!response.ok) throw new Error("Erreur de recuperation des evaluations");
+    return await response.json();
+}
+
+async function fetchUsers() {
+    const response = await fetch('/api/users');
+    if (!response.ok) throw new Error("Erreur de recuperation des utilisateurs");
     return await response.json();
 }
 
@@ -362,6 +369,39 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById('btn-export-csv').addEventListener('click', exportToCSV);
     document.getElementById('btn-export-json').addEventListener('click', exportToJSON);
 
+    // --- Administration : Gestion des Onglets ---
+    const adminTabs = document.querySelectorAll('.admin-tab');
+    adminTabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+            const target = tab.getAttribute('data-admin-tab');
+            
+            // UI Update
+            adminTabs.forEach(t => t.classList.remove('active'));
+            tab.classList.add('active');
+            
+            document.querySelectorAll('.admin-tab-content').forEach(content => {
+                content.classList.remove('active');
+                content.style.display = 'none';
+            });
+            
+            const activeContent = document.getElementById(`admin-tab-${target}`);
+            if (activeContent) {
+                activeContent.classList.add('active');
+                activeContent.style.display = 'block';
+                
+                if (target === 'users') {
+                    renderUserManagement();
+                }
+            }
+        });
+    });
+
+    // Recherche utilisateurs
+    const userSearchInput = document.getElementById('user-filter-search');
+    if (userSearchInput) {
+        userSearchInput.addEventListener('input', () => renderUserManagement());
+    }
+
     // --- CDC : Onglets et Modal d'aide ---
     const btnHelp = document.getElementById('btn-help');
     const helpModalOverlay = document.getElementById('help-modal-overlay');
@@ -441,6 +481,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 document.getElementById('profile-status').value = currentUser.status;
                 document.getElementById('profile-faculty').value = currentUser.faculty || 'Centre Informatique';
                 document.getElementById('profile-level').value = currentUser.level || 'Licence 3';
+                document.getElementById('profile-id').value = currentUser.university_id || 'N/A';
                 toggleProfileLevel();
                 document.getElementById('profile-error-msg').style.display = 'none';
                 profileModalOverlay.style.display = 'flex';
@@ -482,7 +523,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 const response = await fetch(`/api/users/${encodeURIComponent(email)}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, password, status, faculty, level })
+                    body: JSON.stringify({ name, password, status, faculty, level, university_id: document.getElementById('profile-id').value })
                 });
                 const result = await response.json();
                 if (response.ok && result.success) {
@@ -561,40 +602,59 @@ function toggleTheme() {
 
 // --- Routage ---
 function switchView(viewName) {
+    if (viewName === 'admin' && currentUser && currentUser.status === 'Étudiant') {
+        showToast("Accès refusé réservé à l'administration.", 'shield-alert');
+        return;
+    }
+
     console.log(`App: Switching view to ${viewName}`);
     currentView = viewName;
     
-    document.getElementById('nav-btn-chat').classList.remove('active', 'btn-primary', 'btn-secondary', 'btn-primary-outline');
-    document.getElementById('nav-btn-admin').classList.remove('active', 'btn-primary', 'btn-secondary', 'btn-primary-outline');
+    // Navigation visual update
+    document.getElementById('nav-btn-chat').classList.remove('active', 'btn-secondary');
+    document.getElementById('nav-btn-admin').classList.remove('active', 'btn-secondary');
     
     if (viewName === 'chatbot') {
         document.getElementById('nav-btn-chat').classList.add('active', 'btn-secondary');
-        document.getElementById('nav-btn-admin').classList.add('btn-primary-outline');
     } else if (viewName === 'admin') {
         document.getElementById('nav-btn-admin').classList.add('active', 'btn-secondary');
-    } else {
-        document.getElementById('nav-btn-chat').classList.add('btn-secondary');
-        document.getElementById('nav-btn-admin').classList.add('btn-primary-outline');
     }
 
-    // Activer la vue EN PREMIER avant tout rendu
     document.querySelectorAll('.view-section').forEach(section => {
         section.classList.remove('active');
+        section.style.display = 'none';
     });
 
-    if (viewName === 'welcome') {
-        document.getElementById('welcome-view').classList.add('active');
-    } else if (viewName === 'chatbot') {
-        document.getElementById('chatbot-view').classList.add('active');
-    } else if (viewName === 'admin') {
-        document.getElementById('admin-view').classList.add('active');
-        // Double rAF : laisse le navigateur peindre la vue avant de rendre les graphiques
-        requestAnimationFrame(() => requestAnimationFrame(() => updateAdminDashboard()));
-    } else if (viewName === 'auth') {
-        document.getElementById('auth-view').classList.add('active');
-    } else if (viewName === 'success') {
-        document.getElementById('success-view').classList.add('active');
+    const activeView = document.getElementById(`${viewName}-view`);
+    if (activeView) {
+        activeView.classList.add('active');
+        activeView.style.display = 'block';
     }
+
+    // Gestion de la visibilité des onglets Admin (Uniquement pour le role d'administration globale)
+    const adminTabsNav = document.getElementById('admin-tabs-nav');
+    if (adminTabsNav) {
+        const isAdmin = currentUser && (
+            currentUser.status.includes('Administration') || 
+            currentUser.status === 'Autre' ||
+            currentUser.status === 'Admin'
+        );
+        
+        if (viewName === 'admin' && isAdmin) {
+            adminTabsNav.style.display = 'flex';
+        } else {
+            adminTabsNav.style.display = 'none';
+        }
+    }
+
+    if (viewName === 'admin') {
+        // Retour par défaut sur l'onglet Stats lors de l'accès au Dashboard
+        const statsTab = document.querySelector('[data-admin-tab="stats"]');
+        if (statsTab) statsTab.click();
+        updateAdminDashboard();
+    }
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 // --- Authentification et Session ---
@@ -700,7 +760,7 @@ async function handleRegister(e) {
         const response = await fetch('/api/auth/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, email, password, status, faculty, level })
+            body: JSON.stringify({ name, email, password, university_id: document.getElementById('reg-id').value, status, faculty, level })
         });
         const result = await response.json();
         if (response.ok && result.success) {
@@ -1799,4 +1859,97 @@ async function exportToJSON() {
     document.body.removeChild(link);
 
     showToast('Export JSON telecharge !', 'file-json');
+}
+
+async function renderUserManagement() {
+    const tableBody = document.getElementById('user-table-body');
+    if (!tableBody) return;
+
+    tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 2rem;">Chargement des utilisateurs en cours...</td></tr>';
+
+    try {
+        const users = await fetchUsers();
+        const userSearchInput = document.getElementById('user-filter-search');
+        
+        // Filtrage
+        const filteredUsers = users.filter(user => {
+            const search = userSearchInput ? userSearchInput.value.toLowerCase() : '';
+            return user.name.toLowerCase().includes(search) || 
+                   user.email.toLowerCase().includes(search) ||
+                   (user.university_id && user.university_id.toLowerCase().includes(search));
+        });
+
+        if (filteredUsers.length === 0) {
+            tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 30px; color: var(--text-muted);">Aucun utilisateur trouvé.</td></tr>';
+            return;
+        }
+
+        tableBody.innerHTML = filteredUsers.map(user => {
+            let roleClass = 'role-default';
+            if (user.status.includes('Admin') || user.status === 'Autre') roleClass = 'role-admin';
+            else if (['Professeur', 'Chef de Département', 'Directeur'].some(r => user.status.includes(r))) roleClass = 'role-prof';
+            else if (user.status === 'Étudiant') roleClass = 'role-student';
+
+            return `
+                <tr class="user-row">
+                    <td>
+                        <div class="user-info-cell">
+                            <span class="user-full-name">${escapeHTML(user.name)}</span>
+                            <span class="user-email-sub" style="display:block; font-size: 0.8em; opacity: 0.7;">${escapeHTML(user.email)}</span>
+                        </div>
+                    </td>
+                    <td><code style="font-size: 0.9em;">${escapeHTML(user.email)}</code></td>
+                    <td><span class="badge-id">${escapeHTML(user.university_id || 'N/A')}</span></td>
+                    <td><span class="role-badge ${roleClass}">${escapeHTML(user.status)}</span></td>
+                    <td><span style="font-size: 0.85em;">${escapeHTML(user.faculty || 'N/A')}</span></td>
+                    <td><span style="font-size: 0.8em; opacity: 0.8;">${new Date(user.created_at).toLocaleDateString()}</span></td>
+                    <td>
+                        <button class="btn-delete" onclick="window.confirmDeleteUser('${user.email}')">
+                            <i data-lucide="trash-2" style="width:14px; height:14px;"></i> Supprimer
+                        </button>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+        
+        lucide.createIcons();
+
+    } catch (err) {
+        console.error(err);
+        tableBody.innerHTML = `<tr><td colspan="7" style="text-align:center; color: var(--danger); padding: 2rem;">Erreur de chargement des utilisateurs: ${err.message}</td></tr>`;
+    }
+}
+
+// Global function for onclick
+window.confirmDeleteUser = async function(email) {
+    if (currentUser && currentUser.email === email) {
+        showToast("Vous ne pouvez pas supprimer votre propre compte.", "shield-alert");
+        return;
+    }
+
+    if (confirm(`Voulez-vous vraiment supprimer l'utilisateur ${email} ?`)) {
+        try {
+            const response = await fetch(`/api/users/${email}?admin_email=${encodeURIComponent(currentUser.email)}`, {
+                method: 'DELETE'
+            });
+            const result = await response.json();
+            if (result.success) {
+                showToast("Utilisateur supprimé.", "check");
+                renderUserManagement();
+            } else {
+                showToast(result.message || "Erreur lors de la suppression.", "alert-triangle");
+            }
+        } catch (err) {
+            console.error(err);
+            showToast("Erreur de connexion.", "wifi-off");
+        }
+    }
+};
+
+function getStatusClass(status) {
+    if (status === 'Étudiant') return 'student';
+    if (status === 'Professeur') return 'prof';
+    if (status === 'Chef de Département') return 'chef';
+    if (status === 'Bibliothèque' || status === 'Service Digital' || status === 'Scolarité') return 'staff';
+    return 'admin';
 }
